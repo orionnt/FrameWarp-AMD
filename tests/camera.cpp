@@ -15,6 +15,22 @@ static bool test_get_timing(int &value)
 	value = saved_timing;
 	return true;
 }
+#include <atomic>
+#include <chrono>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+// What the add-on says goes here in place of ReShade's log. `log_takes_ms`: how long the log takes for a line.
+static std::mutex logged_lock;
+static std::vector<std::string> logged;
+static std::atomic<int> log_takes_ms{0};
+static void test_logged(const char *text)
+{
+	if (const int ms = log_takes_ms.load()) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+	std::lock_guard<std::mutex> hold(logged_lock);
+	logged.emplace_back(text);
+}
 #include "test_addon.cpp"
 #include "hud.h"
 #include "base_cap_tests.h"
@@ -234,5 +250,24 @@ int main(int argc, char **argv)
 		assert(fabs(out-pivot[i])<.00001);
 	}
 	puts("PASS late matrix update preserves off-centre anchor");
+	// A slow log must not hold up the thread that says something, and loses nothing of what was said.
+	log_takes_ms=5;
+	const uint64_t said_from=now_us();
+	for(int i=0;i<20;i++) say("slow log %d, 100%% of it",i);
+	const uint64_t said_us=now_us()-said_from;
+	assert(said_us<50000);
+	const auto slow_lines=[]
+	{
+		std::lock_guard<std::mutex> hold(logged_lock);
+		std::vector<std::string> found;
+		for(const auto &one:logged) if(one.rfind("slow log ",0)==0) found.push_back(one);
+		return found;
+	};
+	for(int i=0;i<500 && slow_lines().size()<20;i++) Sleep(10);
+	const auto found=slow_lines();
+	assert(found.size()==20);
+	for(int i=0;i<20;i++) assert(found[i]=="slow log "+std::to_string(i)+", 100% of it");
+	log_takes_ms=0;
+	printf("PASS 20 lines to a log that takes 5 ms a line held the caller up for %.2f ms, all written in order\n",said_us/1000.0);
 	test_hud();
 }

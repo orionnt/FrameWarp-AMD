@@ -217,6 +217,59 @@ static uint64_t now_us()
 	return static_cast<uint64_t>((now.QuadPart - g_started.QuadPart) * 1000000 / g_frequency.QuadPart);
 }
 
+// ReShade opens its log so that every line is on the disk before the call returns, which can take milliseconds. The
+// lines of every five seconds are said on the thread that shows the pictures, and were a stall there. So a thread that
+// has nothing else to do writes them, in order, and who says something does not wait.
+static SRWLOCK g_log_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE g_log_more = CONDITION_VARIABLE_INIT;
+static std::vector<std::string> *g_log_lines = nullptr; // (never let go of: the thread may be at it when the game ends)
+
+static void log_now(const char *text)
+{
+	reshade::log::message(reshade::log::level::info, text);
+}
+
+static DWORD WINAPI log_thread(void *)
+{
+	std::vector<std::string> lines;
+	for (;;)
+	{
+		AcquireSRWLockExclusive(&g_log_lock);
+		while (g_log_lines->empty())
+			SleepConditionVariableSRW(&g_log_more, &g_log_lock, INFINITE, 0);
+		lines.swap(*g_log_lines);
+		ReleaseSRWLockExclusive(&g_log_lock);
+		for (const std::string &line : lines)
+			log_now(line.c_str());
+		lines.clear();
+	}
+}
+
+static void log_later(const char *text)
+{
+	static bool tried = false, runs = false;
+	AcquireSRWLockExclusive(&g_log_lock);
+	if (!tried)
+	{
+		tried = true;
+		g_log_lines = new std::vector<std::string>;
+		if (const HANDLE thread = CreateThread(nullptr, 0, log_thread, nullptr, 0, nullptr))
+		{
+			CloseHandle(thread);
+			runs = true;
+		}
+	}
+	const bool later = runs;
+	// (A log that has stopped taking lines does not fill the memory.)
+	if (later && g_log_lines->size() < 4000)
+		g_log_lines->emplace_back(text);
+	ReleaseSRWLockExclusive(&g_log_lock);
+	if (later)
+		WakeConditionVariable(&g_log_more);
+	else
+		log_now(text);
+}
+
 static void say(const char *format, ...)
 {
 	char text[1400];
@@ -224,7 +277,7 @@ static void say(const char *format, ...)
 	va_start(args, format);
 	_vsnprintf_s(text, sizeof(text), _TRUNCATE, format, args);
 	va_end(args);
-	reshade::log::message(reshade::log::level::info, text);
+	log_later(text);
 }
 
 void logf(const char *format, ...)
@@ -234,7 +287,7 @@ void logf(const char *format, ...)
 	va_start(args, format);
 	_vsnprintf_s(text, sizeof(text), _TRUNCATE, format, args);
 	va_end(args);
-	reshade::log::message(reshade::log::level::info, text);
+	log_later(text);
 }
 
 // A line of the trace (only written when a file framewarp-trace.on lies
