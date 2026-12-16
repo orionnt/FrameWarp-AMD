@@ -2275,7 +2275,18 @@ static void *on_set_frame_camera(void *frame, void *camera)
 	// the player walks, about twice a second, and the pitch is not trusted while it does; in a record of play that
 	// stopped the drawing ahead sideways too, where nine tenths of the turning is, on a fifth of the frames.)
 	const bool told[2] = {g_axis[0].known && g_axis[0].trust >= TRUST_ON, g_axis[1].known && g_axis[1].trust >= TRUST_ON};
-	const uint64_t took = g_game_took.load(std::memory_order_acquire), newest = g_arrived_count.load(std::memory_order_acquire);
+	const uint64_t newest = g_arrived_count.load(std::memory_order_acquire);
+	uint64_t took = g_game_took.load(std::memory_order_acquire);
+	// With a menu open the mouse moves and the game does not read it. (Seen: 40 seconds of that, and the view stood
+	// turned away by the most the drawing ahead allows.) What has waited for a quarter of a second is not going to turn
+	// the camera, nor is what follows, until the game is seen to read again.
+	static uint64_t passed_over = 0;
+	if (newest > took && took != 0 && (took == passed_over || newest - took >= ARRIVED - 2 ||
+		now > g_arrived[(took + 1) % ARRIVED].us + 250000))
+	{
+		if (g_game_took.compare_exchange_strong(took, newest))
+			took = passed_over = newest;
+	}
 	if (share > 0 && level && last_level && (told[0] || told[1]) && g_on.load() && !g_gave_up.load() && now - g_able_us.load(std::memory_order_relaxed) < 250000 &&
 		delay >= 1000 && delay <= 100000 && newest >= took && newest - took < ARRIVED - 2)
 	{

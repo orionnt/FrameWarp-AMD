@@ -221,6 +221,43 @@ int main(int argc, char **argv)
 	on_set_frame_camera(frame,cam);
 	assert(!usable && active==Drive);
 	puts("PASS zero lead, rejected vehicle radius, shared off setting");
+	// With a menu open reports keep coming and the game reads none of them: they must not pile up and turn the view.
+	// (The mouse has been at rest for 100 ms, so that nothing is added for its speed.)
+	set_ahead(.7f);
+	const auto arrive=[](uint64_t i,uint64_t us) { g_arrived[i].sum_x=int64_t(i)*10; g_arrived[i].sum_y=0; g_arrived[i].us=us; };
+	const auto hand_over=[&](uint64_t oldest_age)
+	{
+		for(int pass=0;pass<3;pass++)
+		{
+			read_pose<First>(obj+0x120,cam);
+			const uint64_t now=now_us();
+			g_able_us=now;
+			for(uint64_t i=10;i<=20;i++) arrive(i,now-100000-oldest_age*(20-i)/9);
+			on_set_frame_camera(frame,cam);
+		}
+		return g_handed[(g_handed_count-1)%16].lead[0];
+	};
+	g_game_took=10;
+	g_arrived_count=20;
+	assert(fabs(hand_over(20000)-.1)<1e-9);
+	assert(g_game_took.load()==10);
+	assert(hand_over(400000)==0);
+	assert(g_game_took.load()==20);
+	// Still passed over while the menu stays open, however new the reports are.
+	g_arrived_count=24;
+	for(uint64_t i=21;i<=24;i++) arrive(i,now_us());
+	on_set_frame_camera(frame,cam);
+	assert(g_game_took.load()==24);
+	// The game reads again: the next reports count.
+	arrive(25,now_us());
+	arrive(26,now_us());
+	g_arrived_count=26;
+	took(25);
+	on_set_frame_camera(frame,cam);
+	assert(g_game_took.load()==25);
+	puts("PASS mouse reports the game does not read stop turning the view, until it reads again");
+	g_game_took=0;
+	g_arrived_count=1;
 	Own own;
 	float result[32]{};
 	own.map=result; own.again=true; own.extra=true; own.axes=a; own.rendered=a;
