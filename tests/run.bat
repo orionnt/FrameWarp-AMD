@@ -1,7 +1,7 @@
 @echo off
-rem Offline camera and Draw Ahead tests. Run with Python 3 on PATH.
+rem Tests that run without the game: the mouse, the timing, and the warp on a drawn scene (that one needs a D3D12 card).
 rem Needs Visual Studio 2022 or newer (or its Build Tools) with "Desktop development with C++",
-rem plus Git with Git LFS.
+rem plus Git.
 setlocal
 
 call "%~dp0..\scripts\fetch-deps.bat" || exit /b 1
@@ -23,8 +23,19 @@ call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 
 cd /d "%~dp0.."
 if not exist build mkdir build
-set "NGX=deps\Streamline\external\ngx-sdk"
-python tests\prepare.py || exit /b 1
-cl /nologo /std:c++20 /O2 /EHsc /MD /W3 /permissive- /D_CRT_SECURE_NO_WARNINGS /I deps\reshade\include /I "%NGX%\include" /I deps\imgui /I src /I build tests\camera.cpp src\latewarp.cpp /Fo:build\ /Fe:build\camera_test.exe /link /NOLOGO "%NGX%\lib\Windows_x86_64\nvsdk_ngx_d.lib" d3d12.lib d3dcompiler.lib dxgi.lib dxguid.lib user32.lib advapi32.lib version.lib || exit /b 1
-build\camera_test.exe
-exit /b %errorlevel%
+if not exist build\t mkdir build\t
+set "F=/nologo /std:c++20 /O2 /EHsc /MD /W3 /permissive- /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /UNDEBUG"
+set "L=/link /NOLOGO d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib user32.lib"
+for %%t in (drive_arc pan_clock slow_pan render_input mouse_latency) do (
+    cl %F% tests\%%t.cpp /Fo:build\t\ /Fe:build\%%t.exe %L% || exit /b 1
+    build\%%t.exe || (echo FAILED %%t & exit /b 1)
+)
+cl %F% tests\openwarp_test.cpp src\openwarp.cpp /Fo:build\t\ /Fe:build\openwarp_test.exe %L% || exit /b 1
+build\openwarp_test.exe || (echo FAILED openwarp_test & exit /b 1)
+for %%t in (overlay_test recorder_test) do (
+    cl %F% tests\%%t.cpp /Fo:build\t\ /Fe:build\%%t.exe %L% || exit /b 1
+    build\%%t.exe || (echo FAILED %%t & exit /b 1)
+)
+rem Replays frames recorded in the game (framewarp-capture.on). Only built here: it needs a recording.
+cl %F% tests\replay_test.cpp src\realwarp.cpp src\openwarp.cpp /Fo:build\t\ /Fe:build\replay_test.exe %L% || exit /b 1
+echo ALL PASSED

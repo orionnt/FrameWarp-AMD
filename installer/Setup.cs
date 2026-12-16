@@ -4,36 +4,37 @@ using static FrameWarp.Packages;
 
 namespace FrameWarp;
 
+// What setup put into the game folder: each file with its checksum, and what it changed in OptiScaler.ini with the values
+// from before.
+internal sealed record Installed(string Version, Dictionary<string,string> Files, Dictionary<string,string> Settings);
+
 internal sealed class Setup
 {
-    public const string Manifest = "FrameWarp.setup.json";
-    public const string AddonName = "FrameWarp.addon64";
-    static readonly string[] Files = [Locations.Runtime, "dxgi.dll", "dxcompiler.dll", "dxil.dll", AddonName];
-    static readonly string[] Legacy = [
-        Baseline.Hash,
-        "167c118580db7e58cc8e1730b0cf93987ab804b747335df49adb464bcde479ff",
-        "36b2b6185ef507ee7b936e946b48331847af50059be0cea10d77948bc09fb4ac",
-        "2f4b8520db61d3c199b4bfad6bcffd631873bb2ac591cc5ce5a0856407d47495",
-        "deb16523449e2054a727e6cf4d1414b4af2acb34518ef037219f147e34ab090c",
-        "784565bb9bc85f75002f65b9fc02d9facaec548b2d4e5f6eddee1efc6a18e28a",
-        "d27a0f5bc2f16b2016fe54ef8c4da1c785f203504086d7c46d97819348bbbc02"
-    ];
+    public const string Manifest = "FrameWarp-AMD.setup.json";
+    static readonly Dictionary<string,string> Expected = new() {
+        [ShadeName] = ShadeHash, [DxcName] = DxcHash, [DxilName] = DxilHash, [AddonName] = AddonHash
+    };
+    // Builds published before this one. A copy that was put in by hand can be replaced if it is listed here.
+    static readonly string[] Earlier = [];
     readonly string bin;
     readonly Func<bool> gameRunning;
-    readonly Dictionary<string,string> owned;
+    readonly Installed owned;
     readonly Dictionary<string,string?> before;
     public bool Managed => before[Manifest] != null;
     public bool HasAddon => before[AddonName] != null;
-    public bool HasRuntime => before[Locations.Runtime] == RuntimeHash;
-    public bool HasShade => before["dxgi.dll"] == ShadeHash;
-    public bool HasDxc => before["dxcompiler.dll"] == DxcHash && before["dxil.dll"] == DxilHash;
-    public bool Current(Release release) => before[AddonName] == release.Hash;
+    public bool HasShade => before[ShadeName] == ShadeHash;
+    public bool HasDxc => before[DxcName] == DxcHash && before[DxilName] == DxilHash;
+    public bool Current => before[AddonName] == AddonHash;
+    public bool HasOpti { get; }
+    public bool HasNvapi => File.Exists(PathOf("fakenvapi.dll")) || File.Exists(PathOf("nvapi64.dll"));
+    public bool OptiReady { get; }
+    public bool Complete => HasOpti && OptiReady && HasShade && HasDxc && Current;
     string PathOf(string name) => Path.Combine(bin, name);
 
     string? Existing(string name)
     {
         var p = PathOf(name);
-        if (Directory.Exists(p)) throw new IOException($"A directory is blocking {name}.");
+        if (Directory.Exists(p)) throw new IOException($"A folder is in the way of {name}.");
         if (!File.Exists(p)) return null;
         if ((File.GetAttributes(p) & FileAttributes.ReparsePoint) != 0)
             throw new IOException($"Setup cannot change a linked file ({name}). Use your mod manager.");
@@ -45,36 +46,47 @@ internal sealed class Setup
     internal Setup(string folder, Func<bool> gameRunning)
     {
         this.gameRunning = gameRunning;
-        bin = Locations.Bin(folder) ?? throw new IOException("Choose the folder containing Cyberpunk2077.exe or the game folder.");
-        before = Files.Append(Manifest).ToDictionary(n => n, Existing);
-        owned = Managed ? JsonSerializer.Deserialize<Dictionary<string,string>>(File.ReadAllText(PathOf(Manifest)))
-            ?? throw new InvalidDataException("Invalid setup record.") : new();
-        if (owned.Keys.Except(Files).Any() || owned.Values.Any(h => h == null || h.Length != 64 || !h.All(Uri.IsHexDigit)))
-            throw new InvalidDataException("Unexpected file or checksum in setup record.");
+        bin = Locations.Bin(folder) ?? throw new IOException("Choose the folder that holds Cyberpunk2077.exe.");
+        before = Expected.Keys.Append(OptiSettings.Name).Append(Manifest).ToDictionary(n => n, Existing);
+        HasOpti = Locations.HasOptiScaler(bin);
+        OptiReady = HasOpti && OptiSettings.Ready(OptiSettings.Read(PathOf(OptiSettings.Name)));
+        owned = Managed ? Record(PathOf(Manifest)) : new("0.0.0", new(), new());
     }
 
-    public void Check(Release release)
+    static Installed Record(string path)
     {
-        foreach (var (name,expected) in Expected(release))
+        try
         {
-            if (before[name] is not string actual || actual == expected) continue;
-            // A bundled fallback can replace known previous releases, never an
-            // unrecognised (possibly newer) build, even if setup installed it.
-            if (name == AddonName && (Legacy.Contains(actual) ||
-                (release != Baseline && owned.GetValueOrDefault(name) == actual))) continue;
-            var hint = name switch {
-                "dxgi.dll" => "Setup supports ReShade 6.8.0 with full add-on support. Check your existing ReShade or other graphics mod first.",
-                Locations.Runtime => "The tested NVIDIA runtime is 310.7.0. Check for a newer installer.",
-                _ => "Back it up and move it aside if you want setup to install its version."
-            };
-            throw new IOException($"Keeping the existing {name}. {hint}");
+            var it = JsonSerializer.Deserialize<Installed>(File.ReadAllText(path));
+            var settings = OptiSettings.Wanted.Select(w => w.Section + "." + w.Key);
+            if (it is { Version: not null, Files: not null, Settings: not null } && System.Version.TryParse(it.Version, out _) &&
+                !it.Files.Keys.Except(Expected.Keys).Any() && it.Files.Values.All(h => h is { Length: 64 } && h.All(Uri.IsHexDigit)) &&
+                !it.Settings.Keys.Except(settings).Any() && it.Settings.Values.All(v => v != null && !v.AsSpan().ContainsAny('\r', '\n')))
+                return it;
+        }
+        catch (JsonException) { }
+        throw new InvalidDataException($"{Manifest} in the game folder is damaged. Delete it and try again.");
+    }
+
+    public void Check()
+    {
+        if (File.Exists(PathOf("FrameWarp.setup.json")) || File.Exists(PathOf("nvngx_latewarp.dll")))
+            throw new IOException("The original NVIDIA version of Frame Warp is in this folder. Remove it first.");
+        if (File.Exists(PathOf(@"FrameWarp\FrameWarpPresenter.exe")))
+            throw new IOException("XPAR is in this folder. It uses the same file name as Frame Warp, so remove it first.");
+        if (!HasOpti)
+            throw new IOException("OptiScaler was not found in the game folder. Install it first, then come back here.");
+        if (System.Version.Parse(owned.Version) > Packages.Version)
+            throw new IOException($"A newer version ({owned.Version}) is installed. Download the newest setup program.");
+        foreach (var (name,hash) in Expected)
+        {
+            if (before[name] is not string actual || actual == hash || owned.Files.GetValueOrDefault(name) == actual) continue;
+            if (name == AddonName && Earlier.Contains(actual)) continue;
+            throw new IOException($"There is already a different {name} in the game folder. " + (name == ShadeName
+                ? "Frame Warp needs ReShade 6.8.0 with full add-on support. Move yours out of the folder and setup will install that one."
+                : "Move it out of the folder and setup will install the right one."));
         }
     }
-
-    static Dictionary<string,string> Expected(Release release) => new() {
-        [Locations.Runtime] = RuntimeHash, ["dxgi.dll"] = ShadeHash,
-        ["dxcompiler.dll"] = DxcHash, ["dxil.dll"] = DxilHash, [AddonName] = release.Hash
-    };
 
     static bool IsGameRunning()
     {
@@ -85,86 +97,94 @@ internal sealed class Setup
 
     void CheckGame()
     {
-        if (Locations.Bin(bin) != bin) throw new IOException("The selected game folder changed. Select it again.");
-        if (gameRunning()) throw new IOException("Close Cyberpunk 2077 and retry.");
+        if (Locations.Bin(bin) != bin) throw new IOException("The game folder changed. Select it again.");
+        if (gameRunning()) throw new IOException("Close Cyberpunk 2077 and try again.");
     }
 
-    public async Task Install(Release release, string? local, IProgress<Stage> progress, CancellationToken ct)
+    public async Task Install(IProgress<Stage> progress, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         CheckGame();
-        Check(release);
+        Check();
         CheckSnapshot();
         var dir = Directory.CreateTempSubdirectory("FrameWarp-").FullName;
         try
         {
-            if (!HasRuntime)
-            {
-                progress.Report(new(0, local == null ? "Downloading DepotDownloader for Steam sign-in…" : "Verifying the local NVIDIA runtime…"));
-                local ??= await Steam(dir, progress, ct);
-                var copy = Path.Combine(dir, Locations.Runtime);
-                File.Copy(local, copy);
-                Verify(copy, RuntimeHash);
-            }
-            ct.ThrowIfCancellationRequested();
-            progress.Report(new(1, HasShade ? "ReShade verified." : "Fetching ReShade with full add-on support…"));
+            progress.Report(new(1, HasShade ? "ReShade is there already." : "Downloading ReShade…"));
             if (!HasShade) await Shade(dir, ct);
-            progress.Report(new(2, HasDxc ? "Compiler verified." : "Fetching Microsoft’s DirectX Shader Compiler…"));
+            progress.Report(new(2, HasDxc ? "The shader compiler is there already." : "Downloading Microsoft’s shader compiler…"));
             if (!HasDxc) await Compiler(dir, ct);
-            progress.Report(new(3, "Verifying FrameWarp " + release.Tag + "…"));
-            if (!Current(release)) await Addon(dir, release, ct);
-            var next = new Dictionary<string,string>(owned);
+            progress.Report(new(3, "Unpacking Frame Warp…"));
+            if (!Current) await Addon(dir, ct);
+
+            var files = new Dictionary<string,string>(owned.Files);
+            var settings = new Dictionary<string,string>(owned.Settings);
             var changes = new Dictionary<string,string?>();
-            foreach (var (name,hash) in Expected(release))
+            foreach (var (name,hash) in Expected)
             {
-                if (before[name] != hash)
-                {
-                    changes[name] = hash;
-                    next[name] = hash;
-                }
-                else if (next.ContainsKey(name) && next[name] != hash) next.Remove(name);
+                if (before[name] == hash) continue;
+                changes[name] = files[name] = hash;
             }
-            if (changes.Count == 0)
+            if (!OptiReady)
             {
-                CheckSnapshot();
-                return;
+                var ini = Path.Combine(dir, OptiSettings.Name);
+                OptiSettings.Write(ini, OptiSettings.Apply(OptiSettings.Read(PathOf(OptiSettings.Name)), settings));
+                changes[OptiSettings.Name] = Hash(ini);
             }
-            File.WriteAllText(Path.Combine(dir, Manifest), JsonSerializer.Serialize(next));
-            changes[Manifest] = Hash(Path.Combine(dir, Manifest));
-            progress.Report(new(4, "Applying verified files…"));
+            if (changes.Count == 0) { CheckSnapshot(); return; }
+            var record = Path.Combine(dir, Manifest);
+            File.WriteAllText(record, JsonSerializer.Serialize(new Installed(Packages.Version.ToString(), files, settings)));
+            changes[Manifest] = Hash(record);
+            progress.Report(new(4, "Putting the files in place…"));
             Commit(changes, dir, ct);
         }
         finally { Clean(dir); }
     }
 
+    // The files that were left because something else uses them or they were changed since.
     public string[] Remove()
     {
-        if (!Managed) throw new IOException("This installation is not managed by setup.");
+        if (!Managed) throw new IOException("This copy was not installed by setup.");
         var changes = new Dictionary<string,string?>();
         var kept = new List<string>();
-        bool shared = (HasAddon && before[AddonName] != owned.GetValueOrDefault(AddonName)) ||
-            Directory.EnumerateFiles(bin, "*.addon*")
-            .Any(f => !Path.GetFileName(f).Equals(AddonName,StringComparison.OrdinalIgnoreCase));
-        foreach (var (name,hash) in owned)
+        bool shared = (HasAddon && before[AddonName] != owned.Files.GetValueOrDefault(AddonName)) ||
+            Directory.EnumerateFiles(bin, "*.addon*").Any(f => !Path.GetFileName(f).Equals(AddonName,StringComparison.OrdinalIgnoreCase));
+        foreach (var (name,hash) in owned.Files)
         {
             if (before[name] == null) continue;
             if (before[name] != hash || (shared && name != AddonName)) kept.Add(name);
             else changes[name] = null;
         }
-        changes[Manifest] = null;
-        Commit(changes, null, default);
+        var dir = Directory.CreateTempSubdirectory("FrameWarp-").FullName;
+        try
+        {
+            if (before[OptiSettings.Name] != null)
+            {
+                var text = OptiSettings.Read(PathOf(OptiSettings.Name));
+                var restored = OptiSettings.Restore(text, owned.Settings, before[ShadeName] != null && !changes.ContainsKey(ShadeName));
+                if (restored != text)
+                {
+                    var ini = Path.Combine(dir, OptiSettings.Name);
+                    OptiSettings.Write(ini, restored);
+                    changes[OptiSettings.Name] = Hash(ini);
+                }
+            }
+            changes[Manifest] = null;
+            Commit(changes, dir, default);
+        }
+        finally { Clean(dir); }
         return kept.ToArray();
     }
 
     void CheckSnapshot()
     {
         foreach (var (name,hash) in before)
-            if (Existing(name) != hash) throw new IOException($"{name} changed during setup. Please retry.");
+            if (Existing(name) != hash) throw new IOException($"{name} changed while setup was running. Try again.");
     }
 
-    // Stage on the same volume, recheck after download and roll back in reverse
-    // order. Only the fixed allowlist above can become a game file.
-    void Commit(Dictionary<string,string?> changes, string? dir, CancellationToken ct)
+    // Copied to the same drive first, checked again after the download, and undone in reverse order if a step fails.
+    // Only the fixed names above can become a file in the game folder.
+    void Commit(Dictionary<string,string?> changes, string dir, CancellationToken ct)
     {
         CheckGame();
         string txn = PathOf(".framewarp-" + Guid.NewGuid().ToString("N"));
@@ -177,7 +197,7 @@ internal sealed class Setup
             {
                 if (hash == null) continue;
                 var temp = Path.Combine(txn,name);
-                File.Copy(Path.Combine(dir!,name), temp);
+                File.Copy(Path.Combine(dir,name), temp);
                 Verify(temp, hash);
             }
             ct.ThrowIfCancellationRequested();
@@ -203,9 +223,9 @@ internal sealed class Setup
         {
             while (undo.TryPop(out var restore))
                 try { restore(); } catch { keep = true; }
-            if (keep) throw new IOException("Restore incomplete. Recover backups in " + txn);
+            if (keep) throw new IOException("Not everything could be put back. The files from before are in " + txn);
             throw;
         }
-        finally { if (!keep) Directory.Delete(txn,true); }
+        finally { if (!keep) Clean(txn); }
     }
 }

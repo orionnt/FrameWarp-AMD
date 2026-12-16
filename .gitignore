@@ -1,11 +1,10 @@
-# Files pulled from the game. NVIDIA's binaries are never committed here.
-finals-reflex2/
+# Other people's binaries are never committed here.
 *.dll
 
 # Microsoft's shader compiler, as scripts\get-shader-compiler.cmd leaves it
 dxc/
 
-# Fetched third-party code (ReShade and ImGui headers, NGX SDK headers and import library)
+# Fetched third-party code (ReShade, ImGui and NGX headers)
 deps/
 
 # Build output
@@ -14,6 +13,7 @@ build/
 *.log
 *.csv
 *.bmp
+__pycache__/
 installer/bin/
 installer/obj/
 tests/setup/bin/

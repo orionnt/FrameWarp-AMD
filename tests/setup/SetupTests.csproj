@@ -4,9 +4,11 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <Version>1.0.0</Version>
+    <Addon>$(MSBuildThisFileDirectory)..\..\build\FrameWarp.addon64</Addon>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Condition="'$(ReleaseAddon)' != ''" Include="$(ReleaseAddon)" LogicalName="FrameWarp.addon64" />
+    <EmbeddedResource Include="$(Addon)" LogicalName="FrameWarp.addon64" />
     <Compile Include="../../installer/*.cs" Exclude="../../installer/*.xaml.cs" />
   </ItemGroup>
 </Project>

@@ -8,7 +8,6 @@ namespace FrameWarp;
 internal static class Locations
 {
     public const string Game = "Cyberpunk2077.exe";
-    public const string Runtime = "nvngx_latewarp.dll";
 
     public static string? Bin(string path)
     {
@@ -25,6 +24,13 @@ internal static class Locations
         }
         return null;
     }
+
+    // OptiScaler runs under the name of a DLL the game loads. These are the names its own setup offers.
+    static readonly string[] OptiNames = ["dxgi.dll", "winmm.dll", "version.dll", "dbghelp.dll", "d3d12.dll", "wininet.dll", "winhttp.dll", "OptiScaler.asi"];
+
+    public static bool HasOptiScaler(string bin) =>
+        File.Exists(Path.Combine(bin, OptiSettings.Name)) && OptiNames.Select(n => Path.Combine(bin, n))
+            .Any(p => File.Exists(p) && FileVersionInfo.GetVersionInfo(p).ProductName == "OptiScaler");
 
     static string? Key(string key, string name)
     {
@@ -64,8 +70,4 @@ internal static class Locations
         return paths.Concat(Common().Select(p => Path.Combine(p,"Cyberpunk 2077")))
             .Select(p => Bin(p ?? "")).FirstOrDefault(p => p != null);
     }
-
-    public static string? DetectRuntime() => Common()
-        .Select(p => Path.Combine(p, @"THE FINALS\Engine\Plugins\Runtime\Nvidia\StreamlineCore\Binaries\ThirdParty\Win64", Runtime))
-        .FirstOrDefault(File.Exists);
 }
